@@ -29,6 +29,10 @@ erros de emissão. A saída é uma tabela dinâmica interativa e uma planilha Ex
   base × alíquota, alíquota de ISS fora de 2%–5%, retenção federal de optante do Simples, percentual errado de
   IRRF/CSRF/INSS, código de serviço inexistente, CFOP incompatível com a UF, CST usado por empresa do Simples, notas
   canceladas ou duplicadas e data de emissão no futuro.
+- **Detalhes de cada nota e PDF completo:** na aba *Notas*, clique numa linha para ver todos os campos lidos
+  (identificação, emitente, tomador, serviço, valores e tributos destacados), os tributos e os erros daquela nota e o
+  XML original. O botão **📄 Ver PDF completo** abre o PDF inteiro na tela; se a nota veio só em XML, usa o PDF da
+  mesma nota quando ele também está no lote.
 - **Saída:** tabela dinâmica interativa no app (você escolhe linhas, colunas, valor e função) e planilha Excel com as
   abas *Resumo*, *Notas*, *Tributos*, *Erros* e *Leia-me*, todas com filtros. A aba *Tributos* já vem no formato para
   **Inserir → Tabela Dinâmica** no Excel.

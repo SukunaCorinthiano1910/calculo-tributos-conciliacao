@@ -965,6 +965,88 @@ MOEDA = {"valor_bruto", "desconto_incondicionado", "desconto_condicionado", "ded
          "recolhe_tomador", "recolhe_emitente", "base", "valor"}
 
 
+# ──────────────────────────────────────────────
+# Visualização de uma nota (PDF completo e todos os campos)
+# ──────────────────────────────────────────────
+
+SECOES_DETALHE = {
+    "Identificação": ["tipo", "situacao", "numero", "chave", "emissao", "competencia", "arquivo", "pagina",
+                      "considerar", "duplicada", "duplicada_de"],
+    "Emitente": ["emitente_cnpj", "emitente_nome", "emitente_municipio_uf", "enquadramento", "simples_nacional",
+                 "regime_apuracao_sn", "regime_especial", "crt"],
+    "Tomador / destinatário": ["destinatario_cnpj", "destinatario_nome", "destinatario_uf"],
+    "Serviço / operação": ["operacao", "codigo_servico", "codigo_municipal", "nbs", "cfop", "natureza_operacao",
+                           "cst_csosn", "local_prestacao", "municipio_incidencia", "tributacao_issqn", "descricao"],
+    "Valores": ["valor_bruto", "desconto_incondicionado", "desconto_condicionado", "deducoes", "frete", "seguro",
+                "outras_despesas", "total_retencoes", "valor_liquido", "recolhe_tomador", "recolhe_emitente"],
+    "Tributos destacados": ["bc_iss", "aliquota_iss", "retencao_iss", "iss", "irrf", "cp_retida",
+                            "contrib_sociais_retidas", "desc_contrib_sociais", "pis_proprio", "cofins_proprio",
+                            "bc_icms", "icms", "icms_st", "ipi", "pis", "cofins", "cst_ibscbs", "cclasstrib",
+                            "ibs", "cbs"],
+    "Conferência": ["qtd_erros", "qtd_alertas"],
+}
+SEMPRE_MOSTRAR = {"valor_bruto", "valor_liquido", "qtd_erros", "qtd_alertas"}
+
+
+def _vazio(v) -> bool:
+    return v is None or (isinstance(v, float) and np.isnan(v)) or (isinstance(v, str) and not v.strip())
+
+
+def detalhes_da_nota(n: dict) -> dict:
+    """Todos os campos lidos de uma nota, agrupados por seção e já formatados (R$ 1.234,56).
+    Campos vazios e valores zerados ficam de fora; campos fora das seções conhecidas vão para "Outros"."""
+    vistos, saida = set(), {}
+
+    def formatar(campo, v):
+        if campo in MOEDA:
+            return f"R$ {br(float(v))}"
+        if campo == "aliquota_iss":
+            return f"{br(float(v))} %"
+        if campo == "pagina" or campo.startswith("qtd_"):
+            return str(int(v))
+        if campo in ("emissao", "competencia") and re.fullmatch(r"\d{4}-\d{2}-\d{2}.*", str(v)):
+            return f"{str(v)[8:10]}/{str(v)[5:7]}/{str(v)[:4]}"
+        return str(v)
+
+    for secao, campos in {**SECOES_DETALHE, "Outros": [c for c in n if c not in
+                                                       {x for cs in SECOES_DETALHE.values() for x in cs}]}.items():
+        linhas = []
+        for c in campos:
+            if c in vistos or c not in n:
+                continue
+            vistos.add(c)
+            v = n[c]
+            if _vazio(v) or (c in MOEDA and c not in SEMPRE_MOSTRAR and float(v or 0) == 0):
+                continue
+            linhas.append({"Campo": ROTULOS.get(c, c), "Valor": formatar(c, v)})
+        if linhas:
+            saida[secao] = pd.DataFrame(linhas)
+    return saida
+
+
+def arquivos_da_nota(notas: pd.DataFrame, indice) -> list:
+    """(arquivo, página) de todos os arquivos que trazem a mesma nota (ex.: o PDF e o XML), o dela primeiro."""
+    alvo = chave_da_nota(notas.loc[indice].to_dict())
+    mesmas = [i for i, r in notas.iterrows() if chave_da_nota(r.to_dict()) == alvo]
+    mesmas.sort(key=lambda i: i != indice)
+    return [(notas.at[i, "arquivo"], int(notas.at[i, "pagina"] or 1)) for i in mesmas]
+
+
+def pdf_em_imagens(conteudo: bytes, escala: float = 1.6) -> list:
+    """Cada página do PDF como PNG (bytes), para mostrar a nota inteira na tela sem depender do leitor do navegador."""
+    import pypdfium2 as pdfium
+    pdf = pdfium.PdfDocument(conteudo)
+    try:
+        imagens = []
+        for i in range(len(pdf)):
+            buf = io.BytesIO()
+            pdf[i].render(scale=escala).to_pil().save(buf, format="PNG")
+            imagens.append(buf.getvalue())
+        return imagens
+    finally:
+        pdf.close()
+
+
 def resumo_dinamico(tributos: pd.DataFrame, linhas: list, colunas: Optional[list] = None,
                     valor: str = "valor", funcao: str = "sum", so_consideradas: bool = True) -> pd.DataFrame:
     """Tabela dinâmica (pivot) dos tributos, com total geral. Por padrão, sem notas duplicadas, canceladas e
