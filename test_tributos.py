@@ -221,3 +221,28 @@ def test_canceladas_ficam_fora_da_apuracao(lote):
     cancelada = _nota(completas, 110)
     assert cancelada["considerar"] == "Não" and cancelada["duplicada"] == "Não"
     assert set(tributos.loc[tributos["numero"] == "110", "considerar"]) == {"Não"}
+
+
+def test_detalhes_e_pdf_da_nota(lote):
+    completas, _, _ = lote
+    i = completas.index[0]
+    secoes = mt.detalhes_da_nota(completas.loc[i].to_dict())
+    assert {"Identificação", "Emitente", "Valores"} <= set(secoes)
+    valores = dict(secoes["Valores"][["Campo", "Valor"]].values)
+    assert valores["Valor bruto"].startswith("R$ ") and "," in valores["Valor bruto"]
+    ident = dict(secoes["Identificação"][["Campo", "Valor"]].values)
+    assert ident["Emissão"].count("/") == 2                      # dd/mm/aaaa
+    todos = [c for t in secoes.values() for c in t["Valor"]]
+    assert "None" not in todos and "nan" not in todos             # campos vazios ficam de fora
+    assert mt.arquivos_da_nota(completas, i)[0] == (completas.at[i, "arquivo"], 1)
+    nome, conteudo = mt.notas_de_exemplo(1)[0]
+    imagens = mt.pdf_em_imagens(conteudo, escala=0.5)
+    assert len(imagens) == 1 and imagens[0][:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_mesma_nota_em_pdf_e_xml_aparece_junto():
+    notas = pd.DataFrame([mt.nota_vazia(arquivo="a.xml", pagina=1, chave="1" * 44),
+                          mt.nota_vazia(arquivo="a.pdf", pagina=1, chave="1" * 44),
+                          mt.nota_vazia(arquivo="b.pdf", pagina=1, chave="2" * 44)])
+    assert mt.arquivos_da_nota(notas, 1) == [("a.pdf", 1), ("a.xml", 1)]
+    assert mt.arquivos_da_nota(notas, 2) == [("b.pdf", 1)]

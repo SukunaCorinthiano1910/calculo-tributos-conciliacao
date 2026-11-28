@@ -20,12 +20,14 @@ LIMITE_CONSULTA = 60   # CNPJs por consulta à BrasilAPI (serviço público com 
 
 def _processar(arquivos: list):
     barra = st.progress(0.0, text="Lendo notas...")
+    arquivos = mt.expandir_zip(arquivos)          # guarda os originais para mostrar o PDF/XML de cada nota
     notas, problemas = mt.ler_lote(arquivos, progresso=lambda i, total: barra.progress(
         i / total, text=f"Lendo notas... {i} de {total} arquivos"))
     barra.empty()
     completas, tributos, erros = mt.conciliar(notas)
     st.session_state["trib_resultado"] = {"notas": completas, "tributos": tributos, "erros": erros,
-                                          "problemas": problemas, "cadastro": pd.DataFrame()}
+                                          "problemas": problemas, "cadastro": pd.DataFrame(),
+                                          "arquivos": dict(arquivos)}
 
 
 def _entrada():
@@ -75,7 +77,8 @@ def _metricas(r):
                 st.write("- " + p)
 
 
-def _aba_notas(notas: pd.DataFrame):
+def _aba_notas(r):
+    notas = r["notas"]
     c1, c2, c3, c4 = st.columns(4)
     tipos = c1.multiselect("Tipo", sorted(notas["tipo"].dropna().unique()), key="trib_f_tipo")
     enqs = c2.multiselect("Enquadramento", sorted(notas["enquadramento"].dropna().unique()), key="trib_f_enq")
@@ -93,9 +96,80 @@ def _aba_notas(notas: pd.DataFrame):
     colunas = [c for c in mt.ORDEM_NOTAS if c in f.columns]
     moeda = {mt.ROTULOS[c]: st.column_config.NumberColumn(mt.ROTULOS[c], format="R$ %.2f")
              for c in colunas if c in mt.MOEDA}
-    st.dataframe(f[colunas].rename(columns=mt.ROTULOS), hide_index=True, use_container_width=True, height=420,
-                 column_config=moeda)
-    st.caption(f"{len(f)} de {len(notas)} notas.")
+    evento = st.dataframe(f[colunas].rename(columns=mt.ROTULOS), hide_index=True, use_container_width=True,
+                          height=420, column_config=moeda, on_select="rerun", selection_mode="single-row",
+                          key="trib_tabela_notas")
+    st.caption(f"{len(f)} de {len(notas)} notas. Clique numa linha para ver os detalhes e o PDF da nota.")
+    _detalhe_nota(r, f, evento.selection.rows)
+
+
+@st.cache_data(show_spinner="Abrindo o PDF...", max_entries=20)
+def _imagens_pdf(conteudo: bytes) -> list:
+    return mt.pdf_em_imagens(conteudo)
+
+
+@st.dialog("📄 Nota fiscal completa", width="large")
+def _ver_pdf(nome: str, conteudo: bytes, pagina: int):
+    imagens = _imagens_pdf(conteudo)
+    st.caption(f"{nome} · {len(imagens)} página(s)" + (f" · esta nota está na página {pagina}"
+                                                        if len(imagens) > 1 else ""))
+    st.download_button("⬇️ Baixar PDF", conteudo, file_name=nome, mime="application/pdf", key="trib_pdf_dialogo")
+    for k, img in enumerate(imagens, start=1):
+        st.image(img, caption=f"Página {k}" + (" (esta nota)" if k == pagina and len(imagens) > 1 else ""),
+                 width=1000)                   # "stretch" fica minúsculo dentro do diálogo; max-width: 100% no celular
+
+
+def _detalhe_nota(r, f: pd.DataFrame, selecionadas: list):
+    if f.empty:
+        return
+    st.markdown("#### 🔍 Detalhes da nota")
+    rotulos = {i: f"Nº {l['numero'] or '?'} · {l['emitente_nome'] or 'emitente não identificado'} · {l['arquivo']}"
+                  + (f" (pág. {int(l['pagina'])})" if int(l["pagina"] or 1) > 1 else "") for i, l in f.iterrows()}
+    opcoes = list(rotulos)
+    i = st.selectbox("Nota", opcoes, index=selecionadas[0] if selecionadas else 0, format_func=rotulos.get)
+    n = r["notas"].loc[i].to_dict()
+    guardados = r.get("arquivos", {})
+    da_nota = [(a, p) for a, p in mt.arquivos_da_nota(r["notas"], i) if a in guardados]
+    pdf = next(((a, p) for a, p in da_nota if a.lower().endswith(".pdf")), None)
+    xml = next((a for a, _ in da_nota if a.lower().endswith(".xml")), None)
+
+    c1, c2, c3 = st.columns([1, 1, 2])
+    if c1.button("📄 Ver PDF completo", type="primary", disabled=pdf is None, key=f"trib_ver_pdf_{i}",
+                 help=None if pdf else "Esta nota veio só em XML: o conteúdo está em 'Ver XML original', abaixo."):
+        _ver_pdf(pdf[0], guardados[pdf[0]], pdf[1])
+    if n["arquivo"] in guardados:
+        c2.download_button("⬇️ Baixar arquivo", guardados[n["arquivo"]], file_name=n["arquivo"], key=f"trib_baixar_{i}",
+                           mime="application/xml" if n["arquivo"].lower().endswith(".xml") else "application/pdf")
+    if len(da_nota) > 1:
+        c3.caption("A mesma nota também está em: " + ", ".join(a for a, _ in da_nota[1:]))
+
+    secoes = mt.detalhes_da_nota(n)
+    colunas = st.columns(2)
+    for k, (secao, tabela) in enumerate(secoes.items()):
+        with colunas[k % 2]:
+            st.markdown(f"**{secao}**")
+            st.table(tabela.set_index("Campo"))          # st.table quebra a linha: chave e descrição inteiras
+
+    mesma = lambda d: d[(d["arquivo"] == n["arquivo"]) & (d["pagina"] == n["pagina"])] if not d.empty else d
+    trib, erros = mesma(r["tributos"]), mesma(r["erros"])
+    with st.expander(f"🧮 Tributos da nota ({len(trib)}): quem recolhe, guia e código", expanded=True):
+        if trib.empty:
+            st.write("Nenhum tributo nesta nota.")
+        else:
+            cols = [c for c in ["tributo", "esfera", "responsavel", "guia", "codigo_recolhimento", "base", "aliquota",
+                                "valor", "situacao"] if c in trib.columns]
+            st.dataframe(trib[cols].rename(columns=mt.ROTULOS), hide_index=True, use_container_width=True,
+                         column_config={mt.ROTULOS[c]: st.column_config.NumberColumn(format="R$ %.2f")
+                                        for c in ("base", "valor") if c in cols})
+    with st.expander(f"⚠️ Erros e alertas da nota ({len(erros)})", expanded=not erros.empty):
+        if erros.empty:
+            st.success("Nenhum erro de emissão nesta nota.")
+        else:
+            st.dataframe(erros[["gravidade", "problema"]].rename(columns=mt.ROTULOS), hide_index=True,
+                         use_container_width=True)
+    if xml:
+        with st.expander("🗎 Ver XML original"):
+            st.code(guardados[xml].decode("utf-8", errors="replace"), language="xml")
 
 
 def _aba_dinamica(tributos: pd.DataFrame, notas: pd.DataFrame):
@@ -190,7 +264,7 @@ def mostrar():
     abas = st.tabs(["📋 Notas", "🧮 Tabela dinâmica", "⚠️ Erros de emissão", "🏛️ Enquadramento na Receita",
                     "⬇️ Planilha"])
     with abas[0]:
-        _aba_notas(r["notas"])
+        _aba_notas(r)
     with abas[1]:
         _aba_dinamica(r["tributos"], r["notas"])
     with abas[2]:
